@@ -521,32 +521,22 @@ func TestTxMempool_ConcurrentTxs(t *testing.T) {
 
 func TestTxMempool_ExpiredTxs_Timestamp(t *testing.T) {
 	txmp := setup(t, 5000)
-	txmp.config.TTLDuration = 5 * time.Millisecond //nolint:staticcheck // SA1019 Priority mempool deprecated but still supported in this release.
+	txmp.config.TTLDuration = time.Hour //nolint:staticcheck // SA1019 Priority mempool deprecated but still supported in this release.
 
 	added1 := checkTxs(t, txmp, 10, 0)
 	require.Equal(t, len(added1), txmp.Size())
 
-	// Wait a while, then add some more transactions that should not be expired
-	// when the first batch TTLs out.
-	//
-	// ms: 0   1   2   3   4   5   6
-	//     ^           ^       ^   ^
-	//     |           |       |   +-- Update (triggers pruning)
-	//     |           |       +------ first batch expires
-	//     |           +-------------- second batch added
-	//     +-------------------------- first batch added
-	//
-	// The exact intervals are not important except that the delta should be
-	// large relative to the cost of CheckTx (ms vs. ns is fine here).
-	time.Sleep(3 * time.Millisecond)
 	added2 := checkTxs(t, txmp, 10, 1)
-
-	// Wait a while longer, so that the first batch will expire.
-	time.Sleep(3 * time.Millisecond)
-
-	// Trigger an update so that pruning will occur.
 	txmp.Lock()
 	defer txmp.Unlock()
+
+	// Age only the first batch so the assertion is independent of scheduler delays.
+	expired := time.Now().Add(-2 * time.Hour)
+	for _, tx := range added1 {
+		elem := txmp.txByKey[tx.tx.Key()]
+		require.NotNil(t, elem)
+		elem.Value.(*WrappedTx).timestamp = expired
+	}
 	require.NoError(t, txmp.Update(txmp.height+1, nil, nil, nil, nil))
 
 	// All the transactions in the original set should have been purged.
