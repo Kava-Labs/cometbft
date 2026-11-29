@@ -1,7 +1,13 @@
+FROM golang:1.27.4 AS go-toolchain
+
 # We need to build in a Linux environment to support C libraries, e.g. RocksDB.
 # We use Debian instead of Alpine, so that we can use binary database packages
 # instead of spending time compiling them.
 FROM cometbft/cometbft-db-testing:v0.9.5
+
+COPY --from=go-toolchain /usr/local/go /opt/go
+ENV GOROOT=/opt/go
+ENV PATH="/opt/go/bin:${PATH}"
 
 RUN apt-get -qq update -y && apt-get -qq upgrade -y >/dev/null
 
