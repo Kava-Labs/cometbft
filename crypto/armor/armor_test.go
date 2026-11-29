@@ -1,6 +1,7 @@
 package armor
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,4 +21,48 @@ func TestArmor(t *testing.T) {
 	require.Nil(t, err, "%+v", err)
 	assert.Equal(t, blockType, blockType2)
 	assert.Equal(t, data, data2)
+}
+
+func TestDecodeArmorChecksum(t *testing.T) {
+	const header = "-----BEGIN MINT TEST-----\nVersion: 1\n\n"
+	const body = "c29tZWRhdGE=\n"
+	const end = "-----END MINT TEST-----"
+	const valid = header + body + "=dcN7\n" + end
+	const unchecked = header + body + end
+	const bad = header + body + "=AAAA\n" + end
+	for name, input := range map[string]string{
+		"legacy export":                 valid,
+		"no checksum":                   unchecked,
+		"CRLF":                          strings.ReplaceAll(valid, "\n", "\r\n"),
+		"preamble":                      "preamble\n" + valid,
+		"bad header before valid block": "-----BEGIN OTHER-----\ninvalid header\n=AAAA\n" + valid,
+		"ignore next block":             unchecked + "\n" + bad,
+	} {
+		t.Run(name, func(t *testing.T) {
+			kind, headers, data, err := DecodeArmor(input)
+			require.NoError(t, err)
+			require.Equal(t, "MINT TEST", kind)
+			require.Equal(t, "1", headers["Version"])
+			require.Equal(t, []byte("somedata"), data)
+		})
+	}
+	for name, input := range map[string]string{
+		"wrong checksum":            bad,
+		"invalid checksum encoding": header + body + "=????\n" + end,
+		"missing footer":            header + body + "=dcN7",
+		"bad first block":           bad + "\n" + valid,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, data, err := DecodeArmor(input)
+			require.Error(t, err)
+			require.Nil(t, data)
+		})
+	}
+}
+
+func TestDecodeMultilineArmor(t *testing.T) {
+	data := []byte(strings.Repeat("multiple lines of armored data", 16))
+	_, _, decoded, err := DecodeArmor(EncodeArmor("TEST", nil, data))
+	require.NoError(t, err)
+	require.Equal(t, data, decoded)
 }
