@@ -62,7 +62,6 @@ linters:
             - golang.org/x/crypto/nacl/box$
             - golang.org/x/crypto/nacl/secretbox$
             - golang.org/x/crypto/ripemd160$
-            - golang.org/x/net/context$
             - golang.org/x/net/netutil$
             - golang.org/x/sync/semaphore$
             - gonum.org/v1/gonum/stat$
@@ -93,9 +92,12 @@ linters:
             - github.com/stretchr/testify
             - golang.org/x/crypto/bcrypt$
             - golang.org/x/crypto/chacha20poly1305$
-            - golang.org/x/net/context$
             - google.golang.org/grpc$
             - google.golang.org/protobuf/types/known/timestamppb$
+    # The v1 release enabled staticcheck, gosimple and stylecheck.
+    # v2 also includes optional quick fixes by default.
+    staticcheck:
+      checks: [all, "-QF*", "-ST1000", "-ST1003", "-ST1016", "-ST1020", "-ST1021", "-ST1022"]
     dogsled:
       max-blank-identifiers: 3
     gosec:

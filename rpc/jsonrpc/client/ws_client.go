@@ -361,7 +361,7 @@ func (c *WSClient) reconnectRoutine() {
 		LOOP:
 			for {
 				select {
-				case <-c.reconnectAfter:
+				case <-c.reconnectAfter: //nolint:errcheck // A reconnect already handled these duplicate notifications.
 				default:
 					break LOOP
 				}

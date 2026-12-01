@@ -111,7 +111,7 @@ type addrBook struct {
 
 func newHashKey() []byte {
 	result := make([]byte, highwayhash.Size)
-	crand.Read(result) //nolint:errcheck // ignore error
+	crand.Read(result)
 	return result
 }
 
@@ -828,10 +828,8 @@ func (a *addrBook) addBadPeer(addr *p2p.NetAddress, banTime time.Duration) bool 
 
 // hash(key + sourcegroup + int64(hash(key + group + sourcegroup)) % bucket_per_group) % num_new_buckets
 func (a *addrBook) calcNewBucket(addr, src *p2p.NetAddress) (int, error) {
-	data1 := []byte{}
-	data1 = append(data1, []byte(a.key)...)
-	data1 = append(data1, []byte(a.groupKey(addr))...)
-	data1 = append(data1, []byte(a.groupKey(src))...)
+	srcGroup := a.groupKey(src)
+	data1 := []byte(a.key + a.groupKey(addr) + srcGroup)
 	hash1, err := a.hash(data1)
 	if err != nil {
 		return 0, err
@@ -840,9 +838,7 @@ func (a *addrBook) calcNewBucket(addr, src *p2p.NetAddress) (int, error) {
 	hash64 %= newBucketsPerGroup
 	var hashbuf [8]byte
 	binary.BigEndian.PutUint64(hashbuf[:], hash64)
-	data2 := []byte{}
-	data2 = append(data2, []byte(a.key)...)
-	data2 = append(data2, a.groupKey(src)...)
+	data2 := []byte(a.key + srcGroup)
 	data2 = append(data2, hashbuf[:]...)
 
 	hash2, err := a.hash(data2)
@@ -855,9 +851,7 @@ func (a *addrBook) calcNewBucket(addr, src *p2p.NetAddress) (int, error) {
 
 // hash(key + group + int64(hash(key + addr)) % buckets_per_group) % num_old_buckets
 func (a *addrBook) calcOldBucket(addr *p2p.NetAddress) (int, error) {
-	data1 := []byte{}
-	data1 = append(data1, []byte(a.key)...)
-	data1 = append(data1, []byte(addr.String())...)
+	data1 := []byte(a.key + addr.String())
 	hash1, err := a.hash(data1)
 	if err != nil {
 		return 0, err
@@ -866,9 +860,7 @@ func (a *addrBook) calcOldBucket(addr *p2p.NetAddress) (int, error) {
 	hash64 %= oldBucketsPerGroup
 	var hashbuf [8]byte
 	binary.BigEndian.PutUint64(hashbuf[:], hash64)
-	data2 := []byte{}
-	data2 = append(data2, []byte(a.key)...)
-	data2 = append(data2, a.groupKey(addr)...)
+	data2 := []byte(a.key + a.groupKey(addr))
 	data2 = append(data2, hashbuf[:]...)
 
 	hash2, err := a.hash(data2)
