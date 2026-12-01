@@ -286,11 +286,11 @@ func TestProcessProposal(t *testing.T) {
 
 	block0, err := makeBlock(state, height-1, new(types.Commit))
 	require.NoError(t, err)
-	lastCommitSig := []types.CommitSig{}
+	lastCommitSig := make([]types.CommitSig, 0, len(privVals))
 	partSet, err := block0.MakePartSet(types.BlockPartSizeBytes)
 	require.NoError(t, err)
 	blockID := types.BlockID{Hash: block0.Hash(), PartSetHeader: partSet.Header()}
-	voteInfos := []abci.VoteInfo{}
+	voteInfos := make([]abci.VoteInfo, 0, len(privVals))
 	for _, privVal := range privVals {
 		pk, err := privVal.GetPubKey()
 		require.NoError(t, err)

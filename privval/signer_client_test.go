@@ -25,10 +25,11 @@ type signerTestCase struct {
 }
 
 func getSignerTestCases(t *testing.T) []signerTestCase {
-	testCases := make([]signerTestCase, 0)
+	dialers := getDialerTestCases(t)
+	testCases := make([]signerTestCase, 0, len(dialers))
 
 	// Get test cases for each possible dialer (DialTCP / DialUnix / etc)
-	for _, dtc := range getDialerTestCases(t) {
+	for _, dtc := range dialers {
 		chainID := cmtrand.Str(12)
 		mockPV := types.NewMockPV()
 

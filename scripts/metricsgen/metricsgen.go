@@ -154,7 +154,7 @@ func ignoreTestFiles(f fs.FileInfo) bool {
 // struct and builds a TemplateData using the data obtained from the abstract syntax tree.
 func ParseMetricsDir(dir string, structName string) (TemplateData, error) {
 	fs := token.NewFileSet()
-	d, err := parser.ParseDir(fs, dir, ignoreTestFiles, parser.ParseComments)
+	d, err := parser.ParseDir(fs, dir, ignoreTestFiles, parser.ParseComments) //nolint:staticcheck // Generate metrics from files for all build tags.
 	if err != nil {
 		return TemplateData{}, err
 	}
@@ -270,7 +270,7 @@ func extractHelpMessage(cg *ast.CommentGroup) string {
 	if cg == nil {
 		return ""
 	}
-	var help []string //nolint: prealloc
+	var help []string
 	for _, c := range cg.List {
 		mt := strings.TrimPrefix(c.Text, "//metrics:")
 		if mt != c.Text {
@@ -289,11 +289,11 @@ func extractLabels(bl *ast.BasicLit) string {
 	if bl != nil {
 		t := reflect.StructTag(strings.Trim(bl.Value, "`"))
 		if v := t.Get(labelsTag); v != "" {
-			var res []string
-			for _, s := range strings.Split(v, ",") {
-				res = append(res, strconv.Quote(strings.TrimSpace(s)))
+			labels := strings.Split(v, ",")
+			for i, label := range labels {
+				labels[i] = strconv.Quote(strings.TrimSpace(label))
 			}
-			return strings.Join(res, ",")
+			return strings.Join(labels, ",")
 		}
 	}
 	return ""

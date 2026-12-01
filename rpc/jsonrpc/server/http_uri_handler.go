@@ -37,7 +37,6 @@ func makeHTTPHandler(rpcFunc *RPCFunc, logger log.Logger) func(http.ResponseWrit
 		logger.Debug("HTTP HANDLER", "req", r)
 
 		ctx := &types.Context{HTTPReq: r}
-		args := []reflect.Value{reflect.ValueOf(ctx)}
 
 		fnArgs, err := httpParamsToArgs(rpcFunc, r)
 		if err != nil {
@@ -49,6 +48,8 @@ func makeHTTPHandler(rpcFunc *RPCFunc, logger log.Logger) func(http.ResponseWrit
 			}
 			return
 		}
+		args := make([]reflect.Value, 1, 1+len(fnArgs))
+		args[0] = reflect.ValueOf(ctx)
 		args = append(args, fnArgs...)
 
 		returns := rpcFunc.f.Call(args)
@@ -126,7 +127,7 @@ func jsonStringToArg(rt reflect.Type, arg string) (reflect.Value, error) {
 }
 
 func nonJSONStringToArg(rt reflect.Type, arg string) (reflect.Value, bool, error) {
-	if rt.Kind() == reflect.Ptr {
+	if rt.Kind() == reflect.Pointer {
 		rv1, ok, err := nonJSONStringToArg(rt.Elem(), arg)
 		switch {
 		case err != nil:

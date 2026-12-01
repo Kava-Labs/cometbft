@@ -59,14 +59,10 @@ func TestMConnectionSendFlushStop(t *testing.T) {
 	msgLength := 14
 
 	// start the reader in a new routine, so we can flush
-	errCh := make(chan error)
+	errCh := make(chan error, 1)
 	go func() {
 		msgB := make([]byte, msgLength)
 		_, err := server.Read(msgB)
-		if err != nil {
-			t.Error(err)
-			return
-		}
 		errCh <- err
 	}()
 
@@ -75,7 +71,8 @@ func TestMConnectionSendFlushStop(t *testing.T) {
 
 	timer := time.NewTimer(3 * time.Second)
 	select {
-	case <-errCh:
+	case err := <-errCh:
+		require.NoError(t, err)
 	case <-timer.C:
 		t.Error("timed out waiting for msgs to be read")
 	}

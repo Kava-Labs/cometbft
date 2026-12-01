@@ -1,8 +1,6 @@
 package types
 
-import (
-	context "golang.org/x/net/context"
-)
+import "context"
 
 //go:generate ../../scripts/mockery_generate.sh Application
 
