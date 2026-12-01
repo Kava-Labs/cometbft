@@ -208,92 +208,53 @@ func TestNoBlockResponse(t *testing.T) {
 	}
 }
 
-// NOTE: This is too hard to test without
-// an easy way to add test peer to switch
-// or without significant refactoring of the module.
-// Alternatively we could actually dial a TCP conn but
-// that seems extreme.
 func TestBadBlockStopsPeer(t *testing.T) {
 	config = cfg.ResetTestRoot("blockchain_reactor_test")
 	defer os.RemoveAll(config.RootDir)
 	genDoc, privVals := randGenesisDoc(1, false, 30)
-
-	maxBlockHeight := int64(148)
-
-	// Other chain needs a different validator set
 	otherGenDoc, otherPrivVals := randGenesisDoc(1, false, 30)
-	otherChain := newReactor(t, log.TestingLogger(), otherGenDoc, otherPrivVals, maxBlockHeight)
+	const maxBlockHeight = int64(148)
+	const otherPeer, newcomer = 3, 4
 
+	reactors := []ReactorPair{
+		newReactor(t, log.TestingLogger(), genDoc, privVals, maxBlockHeight),
+		newReactor(t, log.TestingLogger(), genDoc, privVals, 0),
+		newReactor(t, log.TestingLogger(), genDoc, privVals, 0),
+		newReactor(t, log.TestingLogger(), otherGenDoc, otherPrivVals, maxBlockHeight),
+		newReactor(t, log.TestingLogger(), genDoc, privVals, 0),
+	}
+	switches := p2p.MakeConnectedSwitches(config.P2P, len(reactors), func(i int, sw *p2p.Switch) *p2p.Switch {
+		sw.AddReactor("BLOCKCHAIN", reactors[i].reactor)
+		return sw
+	}, func(switches []*p2p.Switch, i, j int) {
+		if i < otherPeer && j < otherPeer {
+			p2p.Connect2Switches(switches, i, j)
+		}
+	})
 	defer func() {
-		err := otherChain.reactor.Stop()
-		require.Error(t, err)
-		err = otherChain.app.Stop()
-		require.NoError(t, err)
-	}()
-
-	reactorPairs := make([]ReactorPair, 4, 5)
-
-	reactorPairs[0] = newReactor(t, log.TestingLogger(), genDoc, privVals, maxBlockHeight)
-	reactorPairs[1] = newReactor(t, log.TestingLogger(), genDoc, privVals, 0)
-	reactorPairs[2] = newReactor(t, log.TestingLogger(), genDoc, privVals, 0)
-	reactorPairs[3] = newReactor(t, log.TestingLogger(), genDoc, privVals, 0)
-
-	switches := p2p.MakeConnectedSwitches(config.P2P, 4, func(i int, s *p2p.Switch) *p2p.Switch {
-		s.AddReactor("BLOCKCHAIN", reactorPairs[i].reactor)
-		return s
-	}, p2p.Connect2Switches)
-
-	defer func() {
-		for _, r := range reactorPairs {
-			err := r.reactor.Stop()
-			require.NoError(t, err)
-
-			err = r.app.Stop()
-			require.NoError(t, err)
+		for _, sw := range switches {
+			assert.NoError(t, p2p.StopTestSwitch(sw))
+		}
+		for _, r := range reactors {
+			assert.NoError(t, r.app.Stop())
 		}
 	}()
 
-	for {
-		time.Sleep(1 * time.Second)
-		caughtUp := true
-		for _, r := range reactorPairs {
-			if !r.reactor.pool.IsCaughtUp() {
-				caughtUp = false
-			}
-		}
-		if caughtUp {
-			break
-		}
+	// The newcomer must actually receive blocks from the independent chain
+	// before any of its own chain's peers can satisfy the same requests.
+	p2p.Connect2Switches(switches, otherPeer, newcomer)
+	peers := switches[newcomer].Peers()
+	otherID := switches[otherPeer].NodeInfo().ID()
+	require.Eventually(t, func() bool { return peers.Get(otherID) == nil }, 30*time.Second, 10*time.Millisecond)
+	require.Zero(t, reactors[newcomer].reactor.store.Height())
+
+	for i := 0; i < otherPeer; i++ {
+		p2p.Connect2Switches(switches, i, newcomer)
 	}
-
-	// at this time, reactors[0-3] is the newest
-	assert.Equal(t, 3, reactorPairs[1].reactor.Switch.Peers().Size())
-
-	// Mark reactorPairs[3] as an invalid peer. Fiddling with .store without a mutex is a data
-	// race, but can't be easily avoided.
-	reactorPairs[3].reactor.store = otherChain.reactor.store
-
-	lastReactorPair := newReactor(t, log.TestingLogger(), genDoc, privVals, 0)
-	reactorPairs = append(reactorPairs, lastReactorPair)
-
-	switches = append(switches, p2p.MakeConnectedSwitches(config.P2P, 1, func(i int, s *p2p.Switch) *p2p.Switch {
-		s.AddReactor("BLOCKCHAIN", reactorPairs[len(reactorPairs)-1].reactor)
-		return s
-	}, p2p.Connect2Switches)...)
-
-	for i := 0; i < len(reactorPairs)-1; i++ {
-		p2p.Connect2Switches(switches, i, len(reactorPairs)-1)
-	}
-
-	for {
-		if lastReactorPair.reactor.pool.IsCaughtUp() || lastReactorPair.reactor.Switch.Peers().Size() == 0 {
-			break
-		}
-
-		time.Sleep(1 * time.Second)
-	}
-
-	assert.True(t, lastReactorPair.reactor.Switch.Peers().Size() < len(reactorPairs)-1)
+	// Block sync uses the next block's commit to verify the previous block.
+	store := reactors[newcomer].reactor.store
+	require.Eventually(t, func() bool { return store.Height() == maxBlockHeight-1 }, 30*time.Second, 10*time.Millisecond)
+	require.Equal(t, reactors[0].reactor.store.LoadBlockMeta(maxBlockHeight-1).BlockID, store.LoadBlockMeta(maxBlockHeight-1).BlockID)
 }
 
 type testApp struct {
