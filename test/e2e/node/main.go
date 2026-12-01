@@ -39,19 +39,19 @@ func main() {
 		fmt.Printf("Usage: %v <configfile>", os.Args[0])
 		return
 	}
-	configFile := ""
-	if len(os.Args) == 2 {
-		configFile = os.Args[1]
-	}
-
-	if err := run(configFile); err != nil {
+	if err := start(os.Args[1]); err != nil {
 		logger.Error(err.Error())
 		os.Exit(1)
 	}
+
+	// Apparently there's no way to wait for the server, so we just sleep
+	for {
+		time.Sleep(1 * time.Hour)
+	}
 }
 
-// run runs the application - basically like main() with error handling.
-func run(configFile string) error {
+// start starts the configured node and application services.
+func start(configFile string) error {
 	cfg, err := LoadConfig(configFile)
 	if err != nil {
 		return err
@@ -80,14 +80,7 @@ func run(configFile string) error {
 	default:
 		err = fmt.Errorf("invalid protocol %q", cfg.Protocol)
 	}
-	if err != nil {
-		return err
-	}
-
-	// Apparently there's no way to wait for the server, so we just sleep
-	for {
-		time.Sleep(1 * time.Hour)
-	}
+	return err
 }
 
 // startApp starts the application server, listening for connections from CometBFT.

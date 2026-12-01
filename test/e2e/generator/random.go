@@ -22,7 +22,7 @@ import (
 // {"foo": 3, "bar": 5}
 // {"foo": 3, "bar": 6}
 func combinations(items map[string][]interface{}) []map[string]interface{} {
-	keys := []string{}
+	keys := make([]string, 0, len(items))
 	for key := range items {
 		keys = append(keys, key)
 	}
@@ -73,11 +73,11 @@ func (pc probSetChoice) Choose(r *rand.Rand) []string {
 type uniformSetChoice []string
 
 func (usc uniformSetChoice) Choose(r *rand.Rand) []string {
-	choices := []string{}
 	indexes := r.Perm(len(usc))
 	if len(indexes) > 1 {
 		indexes = indexes[:1+r.Intn(len(indexes)-1)]
 	}
+	choices := make([]string, 0, len(indexes))
 	for _, i := range indexes {
 		choices = append(choices, usc[i])
 	}

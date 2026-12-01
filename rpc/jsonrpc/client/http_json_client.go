@@ -411,7 +411,7 @@ func DefaultHTTPClient(remoteAddr string) (*http.Client, error) {
 		Transport: &http.Transport{
 			// Set to true to prevent GZIP-bomb DoS attacks
 			DisableCompression: true,
-			Dial:               dialFn,
+			Dial:               dialFn, //nolint:staticcheck // Preserve the custom TCP and Unix dialer shared with the WebSocket client.
 		},
 	}
 

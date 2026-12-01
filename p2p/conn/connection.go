@@ -190,7 +190,7 @@ func NewMConnectionWithConfig(
 
 	// Create channels
 	var channelsIdx = map[byte]*Channel{}
-	var channels = []*Channel{}
+	channels := make([]*Channel, 0, len(chDescs))
 
 	for _, desc := range chDescs {
 		channel := newChannel(mconn, *desc)
