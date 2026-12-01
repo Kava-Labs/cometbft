@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/cometbft/cometbft/crypto/ed25519"
 )
 
@@ -44,6 +46,7 @@ func tcpListenerTestCase(t *testing.T, timeoutAccept, timeoutReadWrite time.Dura
 		t.Fatal(err)
 	}
 
+	t.Cleanup(func() { require.NoError(t, ln.Close()) })
 	tcpLn := NewTCPListener(ln, newPrivKey())
 	TCPListenerTimeoutAccept(timeoutAccept)(tcpLn)
 	TCPListenerTimeoutReadWrite(timeoutReadWrite)(tcpLn)
@@ -64,6 +67,7 @@ func unixListenerTestCase(t *testing.T, timeoutAccept, timeoutReadWrite time.Dur
 		t.Fatal(err)
 	}
 
+	t.Cleanup(func() { require.NoError(t, ln.Close()) })
 	unixLn := NewUnixListener(ln)
 	UnixListenerTimeoutAccept(timeoutAccept)(unixLn)
 	UnixListenerTimeoutReadWrite(timeoutReadWrite)(unixLn)
@@ -96,26 +100,24 @@ func TestListenerTimeoutAccept(t *testing.T) {
 }
 
 func TestListenerTimeoutReadWrite(t *testing.T) {
-	const (
-		// This needs to be long enough s.t. the Accept will definitely succeed:
-		timeoutAccept = time.Second
-		// This can be really short but in the TCP case, the accept can
-		// also trigger a timeoutReadWrite. Hence, we need to give it some time.
-		// Note: this controls how long this test actually runs.
-		timeoutReadWrite = 10 * time.Millisecond
-	)
-	for _, tc := range listenerTestCases(t, timeoutAccept, timeoutReadWrite) {
-		go func(dialer SocketDialer) {
-			_, err := dialer()
-			if err != nil {
-				panic(err)
+	// TCP also applies the I/O timeout to its initial handshake.
+	for _, tc := range listenerTestCases(t, time.Second, testTimeoutReadWrite) {
+		dialed := make(chan error, 1)
+		go func() {
+			peer, err := tc.dialer()
+			if err == nil {
+				// Keep the idle peer open until after the listener's read deadline.
+				t.Cleanup(func() { require.NoError(t, peer.Close()) })
 			}
-		}(tc.dialer)
+			dialed <- err
+		}()
 
 		c, err := tc.listener.Accept()
-		if err != nil {
-			t.Fatal(err)
+		if err == nil {
+			t.Cleanup(func() { require.NoError(t, c.Close()) })
 		}
+		require.NoError(t, <-dialed)
+		require.NoError(t, err)
 
 		// this will timeout because we don't write anything:
 		msg := make([]byte, 200)
