@@ -1,6 +1,7 @@
 package p2p
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"time"
@@ -217,6 +218,11 @@ func MakeSwitch(
 	sw.SetNodeInfo(nodeInfo)
 
 	return sw
+}
+
+// StopTestSwitch stops a switch created by MakeSwitch and closes its test network listener.
+func StopTestSwitch(sw *Switch) error {
+	return errors.Join(sw.Stop(), sw.transport.(*MultiplexTransport).Close())
 }
 
 func testInboundPeerConn(

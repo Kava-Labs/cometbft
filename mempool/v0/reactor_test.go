@@ -3,12 +3,14 @@ package v0
 import (
 	"encoding/hex"
 	"errors"
+	"expvar"
 	"net"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/fortytw2/leaktest"
+	"github.com/go-kit/kit/metrics"
 	"github.com/go-kit/log/term"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,14 +50,7 @@ func TestReactorBroadcastTxsMessage(t *testing.T) {
 	// replace Connect2Switches (full mesh) with a func, which connects first
 	// reactor to others and nothing else, this test should also pass with >2 reactors.
 	const N = 2
-	reactors := makeAndConnectReactors(config, N)
-	defer func() {
-		for _, r := range reactors {
-			if err := r.Stop(); err != nil {
-				assert.NoError(t, err)
-			}
-		}
-	}()
+	reactors, _ := makeAndConnectReactors(t, config, N)
 	for _, r := range reactors {
 		for _, peer := range r.Switch.Peers().List() {
 			peer.Set(types.PeerStateKey, peerState{1})
@@ -70,14 +65,7 @@ func TestReactorBroadcastTxsMessage(t *testing.T) {
 func TestReactorConcurrency(t *testing.T) {
 	config := cfg.TestConfig()
 	const N = 2
-	reactors := makeAndConnectReactors(config, N)
-	defer func() {
-		for _, r := range reactors {
-			if err := r.Stop(); err != nil {
-				assert.NoError(t, err)
-			}
-		}
-	}()
+	reactors, _ := makeAndConnectReactors(t, config, N)
 	for _, r := range reactors {
 		for _, peer := range r.Switch.Peers().List() {
 			peer.Set(types.PeerStateKey, peerState{1})
@@ -132,14 +120,7 @@ func TestReactorConcurrency(t *testing.T) {
 func TestReactorNoBroadcastToSender(t *testing.T) {
 	config := cfg.TestConfig()
 	const N = 2
-	reactors := makeAndConnectReactors(config, N)
-	defer func() {
-		for _, r := range reactors {
-			if err := r.Stop(); err != nil {
-				assert.NoError(t, err)
-			}
-		}
-	}()
+	reactors, _ := makeAndConnectReactors(t, config, N)
 	for _, r := range reactors {
 		for _, peer := range r.Switch.Peers().List() {
 			peer.Set(types.PeerStateKey, peerState{1})
@@ -155,14 +136,7 @@ func TestReactor_MaxTxBytes(t *testing.T) {
 	config := cfg.TestConfig()
 
 	const N = 2
-	reactors := makeAndConnectReactors(config, N)
-	defer func() {
-		for _, r := range reactors {
-			if err := r.Stop(); err != nil {
-				assert.NoError(t, err)
-			}
-		}
-	}()
+	reactors, _ := makeAndConnectReactors(t, config, N)
 	for _, r := range reactors {
 		for _, peer := range r.Switch.Peers().List() {
 			peer.Set(types.PeerStateKey, peerState{1})
@@ -193,22 +167,16 @@ func TestBroadcastTxForPeerStopsWhenPeerStops(t *testing.T) {
 
 	config := cfg.TestConfig()
 	const N = 2
-	reactors := makeAndConnectReactors(config, N)
-	defer func() {
-		for _, r := range reactors {
-			if err := r.Stop(); err != nil {
-				assert.NoError(t, err)
-			}
-		}
-	}()
+	t.Cleanup(leaktest.CheckTimeout(t, 10*time.Second))
+	reactors, active := makeAndConnectReactors(t, config, N)
+	require.Eventually(t, func() bool { return active.Value() == 2 }, 10*time.Second, time.Millisecond)
 
 	// stop peer
 	sw := reactors[1].Switch
 	sw.StopPeerForError(sw.Peers().List()[0], errors.New("some reason"))
 
-	// check that we are not leaking any go-routines
-	// i.e. broadcastTxRoutine finishes when peer is stopped
-	leaktest.CheckTimeout(t, 10*time.Second)()
+	// Both broadcast routines must exit before the fixture closes its switches.
+	require.Eventually(t, func() bool { return active.Value() == 0 }, 10*time.Second, time.Millisecond)
 }
 
 func TestBroadcastTxForPeerStopsWhenReactorStops(t *testing.T) {
@@ -218,7 +186,9 @@ func TestBroadcastTxForPeerStopsWhenReactorStops(t *testing.T) {
 
 	config := cfg.TestConfig()
 	const N = 2
-	reactors := makeAndConnectReactors(config, N)
+	t.Cleanup(leaktest.CheckTimeout(t, 10*time.Second))
+	reactors, active := makeAndConnectReactors(t, config, N)
+	require.Eventually(t, func() bool { return active.Value() == 2 }, 10*time.Second, time.Millisecond)
 
 	// stop reactors
 	for _, r := range reactors {
@@ -227,9 +197,8 @@ func TestBroadcastTxForPeerStopsWhenReactorStops(t *testing.T) {
 		}
 	}
 
-	// check that we are not leaking any go-routines
-	// i.e. broadcastTxRoutine finishes when reactor is stopped
-	leaktest.CheckTimeout(t, 10*time.Second)()
+	// Both broadcast routines must exit before the fixture closes its switches.
+	require.Eventually(t, func() bool { return active.Value() == 0 }, 10*time.Second, time.Millisecond)
 }
 
 func TestMempoolIDsBasic(t *testing.T) {
@@ -272,14 +241,7 @@ func TestMempoolIDsPanicsIfNodeRequestsOvermaxActiveIDs(t *testing.T) {
 func TestDontExhaustMaxActiveIDs(t *testing.T) {
 	config := cfg.TestConfig()
 	const N = 1
-	reactors := makeAndConnectReactors(config, N)
-	defer func() {
-		for _, r := range reactors {
-			if err := r.Stop(); err != nil {
-				assert.NoError(t, err)
-			}
-		}
-	}()
+	reactors, _ := makeAndConnectReactors(t, config, N)
 	reactor := reactors[0]
 
 	for i := 0; i < mempool.MaxActiveIDs+1; i++ {
@@ -302,14 +264,7 @@ func TestDontExhaustMaxActiveIDs(t *testing.T) {
 func TestMempoolReactorMaxActiveOutboundConnections(t *testing.T) {
 	config := cfg.TestConfig()
 	config.Mempool.ExperimentalMaxGossipConnectionsToNonPersistentPeers = 1
-	reactors := makeAndConnectReactors(config, 4)
-	defer func() {
-		for _, r := range reactors {
-			if err := r.Stop(); err != nil {
-				assert.NoError(t, err)
-			}
-		}
-	}()
+	reactors, _ := makeAndConnectReactors(t, config, 4)
 	for _, r := range reactors {
 		for _, peer := range r.Switch.Peers().List() {
 			peer.Set(types.PeerStateKey, peerState{1})
@@ -352,26 +307,38 @@ func mempoolLogger() log.Logger {
 	})
 }
 
+type broadcastGauge struct{ expvar.Float }
+
+func (g *broadcastGauge) With(...string) metrics.Gauge { return g }
+
 // connect N mempool reactors through N switches
-func makeAndConnectReactors(config *cfg.Config, n int) []*Reactor {
+func makeAndConnectReactors(t *testing.T, config *cfg.Config, n int) ([]*Reactor, *broadcastGauge) {
+	t.Helper()
+	active := new(broadcastGauge)
 	reactors := make([]*Reactor, n)
 	logger := mempoolLogger()
 	for i := 0; i < n; i++ {
 		app := kvstore.NewApplication()
 		cc := proxy.NewLocalClientCreator(app)
 		mempool, cleanup := newMempoolWithApp(cc)
-		defer cleanup()
+		t.Cleanup(cleanup)
+		mempool.metrics.ActiveOutboundConnections = active
 
 		reactors[i] = NewReactor(config.Mempool, mempool) // so we dont start the consensus states
 		reactors[i].SetLogger(logger.With("validator", i))
 	}
 
-	p2p.MakeConnectedSwitches(config.P2P, n, func(i int, s *p2p.Switch) *p2p.Switch {
+	switches := p2p.MakeConnectedSwitches(config.P2P, n, func(i int, s *p2p.Switch) *p2p.Switch {
 		s.AddReactor("MEMPOOL", reactors[i])
 		return s
 
 	}, p2p.Connect2Switches)
-	return reactors
+	t.Cleanup(func() {
+		for _, sw := range switches {
+			assert.NoError(t, p2p.StopTestSwitch(sw))
+		}
+	})
+	return reactors, active
 }
 
 func newUniqueTxs(n int) types.Txs {
