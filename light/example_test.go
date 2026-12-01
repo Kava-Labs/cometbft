@@ -157,6 +157,8 @@ func ExampleClient_VerifyLightBlockAtHeight() {
 func TestMain(m *testing.M) {
 	// start a CometBFT node (and kvstore) in the background to test against
 	app := kvstore.NewApplication()
+	// Keep block time within the light client clock drift during the package tests.
+	rpctest.GetConfig().Consensus.SkipTimeoutCommit = false
 	node := rpctest.StartTendermint(app, rpctest.SuppressStdout)
 
 	code := m.Run()

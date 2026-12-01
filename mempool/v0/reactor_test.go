@@ -121,9 +121,10 @@ func TestReactorConcurrency(t *testing.T) {
 
 		// 1. flush the mempool
 		reactors[1].mempool.Flush()
-	}
 
-	wg.Wait()
+		// Finish this block’s updates before admitting the next batch of transactions.
+		wg.Wait()
+	}
 }
 
 // Send a bunch of txs to the first reactor's mempool, claiming it came from peer
