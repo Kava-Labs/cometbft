@@ -124,10 +124,17 @@ func validateBlock(state State, block *types.Block) error {
 			return fmt.Errorf("error validating block while calculating median time: %w", err)
 		}
 		if !block.Time.Equal(medianTime) {
-			return fmt.Errorf("invalid block time. Expected %v, got %v",
-				medianTime,
-				block.Time,
-			)
+			// Pre-upgrade blocks must still validate during replay and block sync.
+			legacyTime, err := MedianTimeLegacy(block.LastCommit, state.LastValidators)
+			if err != nil {
+				return fmt.Errorf("error validating block while calculating legacy median time: %w", err)
+			}
+			if !block.Time.Equal(legacyTime) {
+				return fmt.Errorf("invalid block time. Expected %v, got %v",
+					medianTime,
+					block.Time,
+				)
+			}
 		}
 
 	case block.Height == state.InitialHeight:

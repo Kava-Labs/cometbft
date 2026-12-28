@@ -13,6 +13,7 @@ import (
 	"github.com/cometbft/cometbft/crypto/tmhash"
 	"github.com/cometbft/cometbft/internal/test"
 	"github.com/cometbft/cometbft/libs/log"
+	"github.com/cometbft/cometbft/mempool"
 	mpmocks "github.com/cometbft/cometbft/mempool/mocks"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	sm "github.com/cometbft/cometbft/state"
@@ -463,5 +464,141 @@ func TestValidateBlockInvalidCommit(t *testing.T) {
 		_, err := makeBlock(state, height, invalidCommit)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "commit validator not found in validator set")
+	})
+}
+
+// makeCommitWithTimes signs a precommit from every validator in state.LastValidators
+// for the last block, with the given timestamps in validator index order.
+func makeCommitWithTimes(
+	t *testing.T,
+	state sm.State,
+	privVals map[string]types.PrivValidator,
+	times []time.Time,
+) *types.Commit {
+	t.Helper()
+	vals := state.LastValidators
+	require.Len(t, times, vals.Size())
+	sigs := make([]types.CommitSig, vals.Size())
+	for i := 0; i < vals.Size(); i++ {
+		_, val := vals.GetByIndex(int32(i))
+		vote, err := types.MakeVote(state.LastBlockHeight, state.LastBlockID, vals,
+			privVals[val.Address.String()], state.ChainID, times[i])
+		require.NoError(t, err)
+		sigs[i] = vote.CommitSig()
+	}
+	return types.NewCommit(state.LastBlockHeight, 0, state.LastBlockID, sigs)
+}
+
+// Four equal validators make the two rules disagree. Historical blocks must
+// still validate on restart and in block sync.
+func TestValidateBlockTimePreFixMedian(t *testing.T) {
+	proxyApp := newTestApp()
+	require.NoError(t, proxyApp.Start())
+	defer proxyApp.Stop() //nolint:errcheck // ignore for tests
+
+	state, stateDB, privVals := makeState(4, 1)
+	blockExec := sm.NewBlockExecutor(
+		sm.NewStore(stateDB, sm.StoreOptions{}),
+		log.TestingLogger(),
+		proxyApp.Consensus(),
+		&mempool.NopMempool{},
+		sm.EmptyEvidencePool{},
+	)
+	lastCommit := &types.Commit{}
+	for height := int64(1); height < 3; height++ {
+		var err error
+		state, _, lastCommit, err = makeAndCommitGoodBlock(
+			state, height, lastCommit, state.Validators.GetProposer().Address, blockExec, privVals, nil)
+		require.NoError(t, err, "height %d", height)
+	}
+
+	t.Run("block time matches the pre-fix median", func(t *testing.T) {
+		base := state.LastBlockTime.Add(time.Second)
+		commit := makeCommitWithTimes(t, state, privVals, []time.Time{
+			base, base.Add(time.Millisecond), base.Add(2 * time.Millisecond), base.Add(3 * time.Millisecond),
+		})
+
+		medianTime, err := sm.MedianTime(commit, state.LastValidators)
+		require.NoError(t, err)
+		legacyTime, err := sm.MedianTimeLegacy(commit, state.LastValidators)
+		require.NoError(t, err)
+		require.Equal(t, base.Add(2*time.Millisecond), medianTime)
+		require.Equal(t, base.Add(time.Millisecond), legacyTime)
+
+		// Use fresh blocks for each timestamp because a block caches its hash.
+		block, err := blockExec.CreateProposalBlock(3, state, commit, state.Validators.GetProposer().Address)
+		require.NoError(t, err)
+		require.Equal(t, medianTime, block.Time, "proposers use the new median")
+		require.NoError(t, blockExec.ValidateBlock(state, block))
+
+		legacyBlock, err := makeBlock(state, 3, commit)
+		require.NoError(t, err)
+		legacyBlock.Time = legacyTime
+		require.NoError(t, blockExec.ValidateBlock(state, legacyBlock))
+
+		otherBlock, err := makeBlock(state, 3, commit)
+		require.NoError(t, err)
+		otherBlock.Time = base.Add(time.Second)
+		require.ErrorContains(t, blockExec.ValidateBlock(state, otherBlock), "invalid block time")
+	})
+
+	t.Run("nil and absent precommits differ only under the old rule", func(t *testing.T) {
+		base := state.LastBlockTime.Add(time.Second)
+		times := []time.Time{
+			base, base.Add(time.Millisecond), base.Add(2 * time.Millisecond), base.Add(3 * time.Millisecond),
+		}
+		commit := makeCommitWithTimes(t, state, privVals, times)
+		_, first := state.LastValidators.GetByIndex(0)
+		nilVote, err := types.MakeVote(state.LastBlockHeight, types.BlockID{}, state.LastValidators,
+			privVals[first.Address.String()], state.ChainID, base)
+		require.NoError(t, err)
+
+		// The same three validators signed the block in both cases.
+		for _, tc := range []struct {
+			firstSig types.CommitSig
+			legacy   time.Time
+		}{
+			{nilVote.CommitSig(), times[1]},
+			{types.NewCommitSigAbsent(), times[2]},
+		} {
+			sigs := append([]types.CommitSig{tc.firstSig}, commit.Signatures[1:]...)
+			last := types.NewCommit(commit.Height, commit.Round, commit.BlockID, sigs)
+			block, err := makeBlock(state, 3, last)
+			require.NoError(t, err)
+			require.Equal(t, times[2], block.Time)
+			require.NoError(t, blockExec.ValidateBlock(state, block))
+
+			legacy, err := sm.MedianTimeLegacy(last, state.LastValidators)
+			require.NoError(t, err)
+			require.Equal(t, tc.legacy, legacy)
+			old, err := makeBlock(state, 3, last)
+			require.NoError(t, err)
+			old.Time = legacy
+			require.NoError(t, blockExec.ValidateBlock(state, old))
+		}
+	})
+
+	// The pre-fix median can select an old signed timestamp. Accepting the pre-fix
+	// median must not let such a time through: the block is rejected because its time
+	// does not advance, and the new median still gives a valid block.
+	t.Run("pre-fix median that does not advance is rejected", func(t *testing.T) {
+		base := state.LastBlockTime.Add(time.Second)
+		old := state.LastBlockTime.Add(-time.Hour)
+		commit := makeCommitWithTimes(t, state, privVals, []time.Time{
+			old, old.Add(time.Millisecond), base, base.Add(time.Millisecond),
+		})
+
+		legacyTime, err := sm.MedianTimeLegacy(commit, state.LastValidators)
+		require.NoError(t, err)
+		require.True(t, legacyTime.Before(state.LastBlockTime))
+
+		block, err := makeBlock(state, 3, commit)
+		require.NoError(t, err)
+		require.NoError(t, blockExec.ValidateBlock(state, block))
+
+		legacyBlock, err := makeBlock(state, 3, commit)
+		require.NoError(t, err)
+		legacyBlock.Time = legacyTime
+		require.ErrorContains(t, blockExec.ValidateBlock(state, legacyBlock), "not greater than last block time")
 	})
 }
