@@ -1,4 +1,4 @@
-FROM golang:1.27.4 AS go-toolchain
+FROM golang:1.27.5 AS go-toolchain
 
 # We need to build in a Linux environment to support C libraries, e.g. RocksDB.
 # We use Debian instead of Alpine, so that we can use binary database packages

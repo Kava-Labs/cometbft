@@ -2,6 +2,8 @@ module github.com/cometbft/cometbft
 
 go 1.26.0
 
+toolchain go1.27.5
+
 require (
 	github.com/BurntSushi/toml v1.4.0
 	github.com/ChainSafe/go-schnorrkel v1.1.0

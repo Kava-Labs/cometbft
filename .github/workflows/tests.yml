@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go: ["1.26.11", "1.27.4"]
+        go: ["1.26.12", "1.27.5"]
         part: ["00", "01", "02", "03", "04", "05"]
     steps:
       - uses: actions/setup-go@v5
@@ -30,6 +30,9 @@ jobs:
             Makefile
             .github/workflows/tests.yml
       - name: Run Go Tests
+        env:
+          # Exercise each matrix compiler even when go.mod suggests a newer one.
+          GOTOOLCHAIN: local
         run: |
           make test-group-${{ matrix.part }} NUM_SPLIT=6
         if: env.GIT_DIFF
