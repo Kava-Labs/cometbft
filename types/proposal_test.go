@@ -190,3 +190,30 @@ func TestProposalProtoBuf(t *testing.T) {
 		}
 	}
 }
+
+func TestProposalValidateBlockSize(t *testing.T) {
+	const part = int64(BlockPartSizeBytes)
+	for _, tc := range []struct {
+		name     string
+		maxBytes int64
+		parts    uint32
+		valid    bool
+	}{
+		{"under limit", 10 * part, 5, true},
+		{"over limit", 10 * part, 20, false},
+		{"max uint32", 10 * part, math.MaxUint32, false},
+		{"max uint32 with default", -1, math.MaxUint32, false},
+		{"default limit", -1, 1600, true},
+		{"above default limit", -1, 1601, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proposal := NewProposal(1, 0, -1, BlockID{PartSetHeader: PartSetHeader{Total: tc.parts}})
+			err := proposal.ValidateBlockSize(tc.maxBytes)
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+}
