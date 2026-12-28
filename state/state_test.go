@@ -1203,6 +1203,8 @@ func TestMedianTime(t *testing.T) {
 		_, err := sm.MedianTime(commit, vals)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "commit validator not found in validator set")
+		_, err = sm.MedianTimeLegacy(commit, vals)
+		require.ErrorContains(t, err, "commit validator not found in validator set")
 	})
 
 	t.Run("not all validators present", func(t *testing.T) {
@@ -1225,6 +1227,36 @@ func TestMedianTime(t *testing.T) {
 
 		medianTime, err := sm.MedianTime(commit, vals)
 		require.NoError(t, err)
-		require.Equal(t, medianTime, now)
+		require.Equal(t, medianTime, now.Add(1*time.Minute))
+	})
+
+	t.Run("nil precommits excluded from median time", func(t *testing.T) {
+		now := time.Now()
+		// VerifyCommit checks the nil vote's signature but excludes its power.
+		// Including val3's earlier timestamp would shift the median to now.
+		commit := &types.Commit{
+			Height: 1,
+			Signatures: []types.CommitSig{
+				{
+					BlockIDFlag:      types.BlockIDFlagCommit,
+					ValidatorAddress: val1.Address,
+					Timestamp:        now,
+				},
+				{
+					BlockIDFlag:      types.BlockIDFlagCommit,
+					ValidatorAddress: val2.Address,
+					Timestamp:        now.Add(1 * time.Minute),
+				},
+				{
+					BlockIDFlag:      types.BlockIDFlagNil,
+					ValidatorAddress: val3.Address,
+					Timestamp:        now.Add(-100 * time.Minute),
+				},
+			},
+		}
+
+		medianTime, err := sm.MedianTime(commit, vals)
+		require.NoError(t, err)
+		require.Equal(t, now.Add(1*time.Minute), medianTime)
 	})
 }

@@ -266,16 +266,15 @@ func (state State) MakeBlock(
 	return block, nil
 }
 
-// MedianTime computes a median time for a given Commit (based on Timestamp field of votes messages) and the
-// corresponding validator set. The computed time is always between timestamps of
-// the votes sent by honest processes, i.e., a faulty processes can not arbitrarily increase or decrease the
-// computed value.
+// MedianTime returns the weighted median of timestamps from precommits for the block.
+// Proposers use this rule even when an older block time would also validate.
 func MedianTime(commit *types.Commit, validators *types.ValidatorSet) (time.Time, error) {
 	weightedTimes := make([]*cmttime.WeightedTime, len(commit.Signatures))
 	totalVotingPower := int64(0)
 
 	for i, commitSig := range commit.Signatures {
-		if commitSig.Absent() {
+		// Count the same power as VerifyCommit, excluding nil and absent votes.
+		if commitSig.BlockIDFlag != types.BlockIDFlagCommit {
 			continue
 		}
 		_, validator := validators.GetByAddress(commitSig.ValidatorAddress)
@@ -289,6 +288,28 @@ func MedianTime(commit *types.Commit, validators *types.ValidatorSet) (time.Time
 	}
 
 	return cmttime.WeightedMedian(weightedTimes, totalVotingPower), nil
+}
+
+// MedianTimeLegacy reproduces the v0.37 block time for validation only.
+// Nil precommits contribute their timestamps and power. Absent votes do not.
+func MedianTimeLegacy(commit *types.Commit, validators *types.ValidatorSet) (time.Time, error) {
+	weightedTimes := make([]*cmttime.WeightedTime, len(commit.Signatures))
+	totalVotingPower := int64(0)
+
+	for i, commitSig := range commit.Signatures {
+		if commitSig.BlockIDFlag == types.BlockIDFlagAbsent {
+			continue
+		}
+		_, validator := validators.GetByAddress(commitSig.ValidatorAddress)
+		if validator == nil {
+			return time.Time{}, fmt.Errorf("commit validator not found in validator set: %X",
+				commitSig.ValidatorAddress)
+		}
+		totalVotingPower += validator.VotingPower
+		weightedTimes[i] = cmttime.NewWeightedTime(commitSig.Timestamp, validator.VotingPower)
+	}
+
+	return cmttime.WeightedMedianLegacy(weightedTimes, totalVotingPower), nil
 }
 
 //------------------------------------------------------------------------
