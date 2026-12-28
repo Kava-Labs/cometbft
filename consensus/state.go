@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime/debug"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"github.com/cosmos/gogoproto/proto"
@@ -72,6 +73,13 @@ type evidencePool interface {
 	ReportConflictingVotes(voteA, voteB *types.Vote)
 }
 
+// proposalLimits is immutable. The reactor must read the height and its
+// effective byte limit together without waiting for block execution.
+type proposalLimits struct {
+	height   int64
+	maxBytes int64
+}
+
 // State handles execution of the consensus algorithm.
 // It processes votes and proposals, and upon reaching agreement,
 // commits blocks to the chain and executes them against the application.
@@ -99,7 +107,8 @@ type State struct {
 	// internal state
 	mtx cmtsync.RWMutex
 	cstypes.RoundState
-	state sm.State // State until height-1.
+	state          sm.State // State until height-1.
+	proposalLimits atomic.Pointer[proposalLimits]
 	// privValidator pubkey, memoized for the duration of one block
 	// to avoid extra requests to HSM
 	privValidatorPubKey crypto.PubKey
@@ -686,6 +695,9 @@ func (cs *State) updateToState(state sm.State) {
 	cs.TriggeredTimeoutPrecommit = false
 
 	cs.state = state
+	// Publish before advertising the new height, including on initialization
+	// and when switching from sync to consensus.
+	cs.proposalLimits.Store(&proposalLimits{height: height, maxBytes: state.ConsensusParams.Block.MaxBytes})
 
 	// Finally, broadcast RoundState
 	cs.newStep()
