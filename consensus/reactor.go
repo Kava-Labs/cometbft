@@ -322,10 +322,14 @@ func (conR *Reactor) ReceiveEnvelope(e p2p.Envelope) {
 		}
 		switch msg := msg.(type) {
 		case *ProposalMessage:
-			conR.conS.mtx.RLock()
-			maxBytes := conR.conS.state.ConsensusParams.Block.MaxBytes
-			conR.conS.mtx.RUnlock()
-			if err := msg.Proposal.ValidateBlockSize(maxBytes); err != nil {
+			limits := conR.conS.proposalLimits.Load()
+			if err := msg.ValidateBlockSize(limits.maxBytes); err != nil {
+				// MaxBytes can change at a height boundary. Drop a delayed or
+				// early proposal without blaming the peer unless it exceeds the
+				// absolute limit as well.
+				if msg.Proposal.Height != limits.height && msg.ValidateBlockSize(types.MaxBlockSizeBytes) == nil {
+					return
+				}
 				conR.Logger.Error("Rejecting oversized proposal", "peer", e.Src, "height", msg.Proposal.Height)
 				conR.Switch.StopPeerForError(e.Src, ErrProposalTooManyParts)
 				return

@@ -38,6 +38,8 @@ func TestConsensusParamsValidation(t *testing.T) {
 		11: {makeParams(1, 0, 2, 0, []string{}), false},
 		// test invalid pubkey type provided
 		12: {makeParams(1, 0, 2, 0, []string{"potatoes make good pubkeys"}), false},
+		// The proposal helper's -1 fallback does not enable this parameter in v0.37.
+		13: {makeParams(-1, 0, 2, 0, valEd25519), false},
 	}
 	for i, tc := range testCases {
 		if tc.valid {
