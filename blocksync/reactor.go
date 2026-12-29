@@ -385,11 +385,10 @@ FOR_LOOP:
 			}
 			firstPartSetHeader := firstParts.Header()
 			firstID := types.BlockID{Hash: first.Hash(), PartSetHeader: firstPartSetHeader}
-			// Finally, verify the first block using the second's commit
-			// NOTE: we can probably make this more efficient, but note that calling
-			// first.Hash() doesn't verify the tx contents, so MakePartSet() is
-			// currently necessary.
-			err = state.Validators.VerifyCommitLight(
+			// SaveBlock persists second.LastCommit as the seen commit for first.
+			// Verify every present signature before a restart or consensus handoff
+			// can use it. ValidateBlock below checks the previous height's commit.
+			err = state.Validators.VerifyCommit(
 				chainID, firstID, first.Height, second.LastCommit)
 
 			if err == nil {
