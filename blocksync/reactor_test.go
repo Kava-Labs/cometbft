@@ -59,10 +59,6 @@ func newReactor(
 	privVals []types.PrivValidator,
 	maxBlockHeight int64,
 ) ReactorPair {
-	if len(privVals) != 1 {
-		panic("only support one validator")
-	}
-
 	app := &testApp{}
 	cc := proxy.NewLocalClientCreator(app)
 	proxyApp := proxy.NewAppConns(cc, proxy.NopMetrics())
@@ -113,22 +109,14 @@ func newReactor(
 	for blockHeight := int64(1); blockHeight <= maxBlockHeight; blockHeight++ {
 		lastCommit := types.NewCommit(blockHeight-1, 0, types.BlockID{}, nil)
 		if blockHeight > 1 {
-			lastBlockMeta := blockStore.LoadBlockMeta(blockHeight - 1)
-			lastBlock := blockStore.LoadBlock(blockHeight - 1)
-
-			vote, err := types.MakeVote(
-				lastBlock.Header.Height,
-				lastBlockMeta.BlockID,
-				state.Validators,
-				privVals[0],
-				lastBlock.Header.ChainID,
-				time.Now(),
-			)
-			if err != nil {
-				panic(err)
+			sigs := make([]types.CommitSig, len(privVals))
+			for _, signer := range privVals {
+				vote, err := types.MakeVote(blockHeight-1, state.LastBlockID, state.LastValidators,
+					signer, state.ChainID, time.Now())
+				require.NoError(t, err)
+				sigs[vote.ValidatorIndex] = vote.CommitSig()
 			}
-			lastCommit = types.NewCommit(vote.Height, vote.Round,
-				lastBlockMeta.BlockID, []types.CommitSig{vote.CommitSig()})
+			lastCommit = types.NewCommit(blockHeight-1, 0, state.LastBlockID, sigs)
 		}
 
 		thisBlock, err := state.MakeBlock(blockHeight, nil, lastCommit, nil, state.Validators.Proposer.Address)
@@ -255,6 +243,114 @@ func TestBadBlockStopsPeer(t *testing.T) {
 	store := reactors[newcomer].reactor.store
 	require.Eventually(t, func() bool { return store.Height() == maxBlockHeight-1 }, 30*time.Second, 10*time.Millisecond)
 	require.Equal(t, reactors[0].reactor.store.LoadBlockMeta(maxBlockHeight-1).BlockID, store.LoadBlockMeta(maxBlockHeight-1).BlockID)
+}
+
+// A synced block's seen commit comes from the next block. Exercise the
+// reactor's actual requests and retries without starting a network.
+func TestBlockSyncVerifiesSeenCommit(t *testing.T) {
+	previous := config
+	config = cfg.TestConfig()
+	t.Cleanup(func() { config = previous })
+	gen, signers := randGenesisDoc(7, false, 10)
+	source := newReactor(t, log.NewNopLogger(), gen, signers, 1)
+	defer func() { assert.NoError(t, source.app.Stop()) }()
+	first := source.reactor.store.LoadBlock(1)
+	state := source.reactor.initialState
+	id := state.LastBlockID
+
+	// Five of seven equal votes establish quorum. Include a signed nil
+	// precommit and an absent validator in the commit we expect to save.
+	sigs := make([]types.CommitSig, len(signers))
+	for i, signer := range signers[:6] {
+		voteID := id
+		if i == 5 {
+			voteID = types.BlockID{}
+		}
+		vote, err := types.MakeVote(1, voteID, state.LastValidators, signer, state.ChainID, first.Time.Add(time.Second))
+		require.NoError(t, err)
+		sigs[i] = vote.CommitSig()
+	}
+	sigs[6] = types.NewCommitSigAbsent()
+	commit := types.NewCommit(1, 0, id, sigs)
+	require.NoError(t, state.LastValidators.VerifyCommit(state.ChainID, id, 1, commit))
+
+	target := newReactor(t, log.NewNopLogger(), gen, signers, 0)
+	defer func() { assert.NoError(t, target.app.Stop()) }()
+	r := target.reactor
+	p2p.NewSwitch(config.P2P, nil).AddReactor("BLOCKCHAIN", r)
+	requests := make(chan BlockRequest, 16)
+	r.pool.requestsCh = requests
+	require.NoError(t, r.Start())
+	defer func() { assert.NoError(t, r.Stop()) }()
+
+	serve := func(peer p2p.ID, seen *types.Commit, accepted bool) {
+		t.Helper()
+		second, err := state.MakeBlock(2, nil, seen, nil, state.Validators.GetProposer().Address)
+		require.NoError(t, err)
+		require.NoError(t, second.ValidateBasic())
+		// Advertise a third height so the reactor stays in block sync.
+		r.pool.SetPeerRange(peer, 1, 3)
+		blocks := map[int64]*types.Block{1: first, 2: second}
+		timeout := time.After(10 * time.Second)
+		for len(blocks) > 0 {
+			select {
+			case req := <-requests:
+				if b := blocks[req.Height]; b != nil && req.PeerID == peer {
+					r.pool.AddBlock(peer, b, b.Size())
+					delete(blocks, req.Height)
+				}
+			case <-timeout:
+				t.Fatal("did not receive both block requests")
+			}
+		}
+		require.Eventually(t, func() bool {
+			if accepted {
+				return r.store.Height() > 0
+			}
+			return r.pool.MaxPeerHeight() == 0
+		}, 5*time.Second, time.Millisecond)
+	}
+
+	for _, tc := range []struct {
+		name   p2p.ID
+		change func(*types.Commit)
+	}{
+		{"bad-nil-signature", func(c *types.Commit) { c.Signatures[5].Signature = sigs[0].Signature }},
+		{"bad-nil-address", func(c *types.Commit) { c.Signatures[5].ValidatorAddress = sigs[0].ValidatorAddress }},
+		{"bad-block-signature", func(c *types.Commit) { c.Signatures[4].Signature = sigs[0].Signature }},
+	} {
+		bad := commit.Clone()
+		tc.change(bad)
+		if tc.name != "bad-block-signature" {
+			require.NoError(t, state.LastValidators.VerifyCommitLight(state.ChainID, id, 1, bad))
+		}
+		require.Error(t, state.LastValidators.VerifyCommit(state.ChainID, id, 1, bad))
+		if tc.name == "bad-nil-signature" {
+			// Exercise the retry with one bad peer. The other variants
+			// establish the verifier's checks without making the reactor
+			// test depend on three successive peer churn cycles.
+			serve(tc.name, bad, false)
+			require.Zero(t, r.store.Height())
+			require.Nil(t, r.store.LoadSeenCommit(1))
+			require.EqualValues(t, 1, r.pool.Height())
+			require.Zero(t, r.pool.MaxPeerHeight())
+		}
+	}
+
+	serve("good", commit, true)
+	require.EqualValues(t, 2, r.pool.Height())
+	require.EqualValues(t, 1, r.store.Height())
+	require.Equal(t, commit.ToProto(), r.store.LoadSeenCommit(1).ToProto())
+	require.Eventually(t, func() bool {
+		state, err := r.blockExec.Store().Load()
+		return err == nil && state.LastBlockHeight == 1
+	}, 5*time.Second, time.Millisecond)
+	savedState, err := r.blockExec.Store().Load()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, savedState.LastBlockHeight)
+	restarted := NewReactor(savedState, r.blockExec, r.store, true)
+	require.EqualValues(t, 2, restarted.pool.Height())
+	require.Equal(t, commit.ToProto(), restarted.store.LoadSeenCommit(1).ToProto())
 }
 
 type testApp struct {
